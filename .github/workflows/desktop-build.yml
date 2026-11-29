@@ -97,6 +97,37 @@ jobs:
         run: npm run tauri icon src-tauri/icons/nuvora.svg
       - name: Build AppImage and DEB
         run: npm run tauri -- build --bundles appimage,deb
+      - name: Smoke test Linux startup (software-rendered X server)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y xvfb imagemagick x11-utils
+          bin="src-tauri/target/release/nuvora-desktop"
+          test -x "$bin"
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x860x24 >/dev/null 2>&1 &
+          sleep 2
+          "$bin" > smoke.log 2>&1 &
+          app=$!
+          sleep 15
+          kill -0 "$app" || { echo "::error::Nuvora Desktop exited during startup"; cat smoke.log; exit 1; }
+          import -window root smoke.png
+          # A window that never paints is uniformly black; the real UI has many distinct colours.
+          colors="$(convert smoke.png -format '%k' info:)"
+          echo "distinct colours on screen: $colors"
+          kill "$app" || true
+          cat smoke.log
+          test "$colors" -gt 200
+      - name: Upload startup screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuvora-desktop-linux-smoke
+          path: |
+            desktop/smoke.png
+            desktop/smoke.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Verify Linux packages
         shell: bash
         run: |

@@ -39,6 +39,10 @@ npm run tauri build
 
 The Tauri bundle configuration targets Windows NSIS and Linux AppImage/DEB. Use platform-specific CI runners to create platform artifacts; an artifact is not considered verified until the corresponding CI build succeeds.
 
+## Linux rendering
+
+On startup the Linux build sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` (unless you already exported a value) to avoid the black or blank window WebKitGTK shows on some NVIDIA, Wayland, VM and AppImage-on-newer-Mesa setups. If the window is still black, launch with `NUVORA_SAFE_RENDER=1` to also disable accelerated compositing, and include the terminal output in a bug report.
+
 ## Release assets
 
 The repository's existing Android release workflow remains separate. The desktop workflow builds Windows and Linux packages on their native runners, then uploads the resulting EXE, AppImage and DEB files to the matching GitHub release for a version tag. A release upload only occurs after both platform build jobs succeed.
