@@ -100,32 +100,38 @@ jobs:
       - name: Smoke test Linux startup (software-rendered X server)
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           sudo apt-get install -y xvfb imagemagick x11-utils
-          bin="src-tauri/target/release/nuvora-desktop"
+          bin="$PWD/src-tauri/target/release/nuvora-desktop"
           test -x "$bin"
           export DISPLAY=:99
           Xvfb :99 -screen 0 1280x860x24 >/dev/null 2>&1 &
           sleep 2
-          "$bin" > smoke.log 2>&1 &
-          app=$!
-          sleep 15
-          kill -0 "$app" || { echo "::error::Nuvora Desktop exited during startup"; cat smoke.log; exit 1; }
-          import -window root smoke.png
-          # A window that never paints is uniformly black; the real UI has many distinct colours.
-          colors="$(convert smoke.png -format '%k' info:)"
-          echo "distinct colours on screen: $colors"
-          kill "$app" || true
-          cat smoke.log
-          test "$colors" -gt 200
+          status=0
+          for variant in default safe; do
+            if [ "$variant" = safe ]; then export NUVORA_SAFE_RENDER=1; else unset NUVORA_SAFE_RENDER; fi
+            "$bin" > "smoke-$variant.log" 2>&1 &
+            app=$!
+            sleep 15
+            if ! kill -0 "$app" 2>/dev/null; then echo "::warning::[$variant] app exited during startup"; status=1; cat "smoke-$variant.log"; continue; fi
+            xwininfo -root -tree | head -20
+            import -window root "smoke-$variant.png"
+            colors="$(convert "smoke-$variant.png" -format '%k' info:)"
+            echo "[$variant] distinct colours on screen: $colors"
+            # A window that never paints is uniformly black; the real UI has many distinct colours.
+            if [ "$colors" -le 200 ]; then echo "::warning::[$variant] screen looks blank"; status=1; fi
+            kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+            cat "smoke-$variant.log"
+          done
+          exit $status
       - name: Upload startup screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: nuvora-desktop-linux-smoke
           path: |
-            desktop/smoke.png
-            desktop/smoke.log
+            desktop/smoke-*.png
+            desktop/smoke-*.log
           if-no-files-found: ignore
           retention-days: 7
       - name: Verify Linux packages
