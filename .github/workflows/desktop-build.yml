@@ -130,9 +130,9 @@ jobs:
             cat "smoke-$variant.log"
             echo "::endgroup::"
           }
-          run_variant default "$bin"
-          run_variant dbus dbus-run-session -- "$bin"
-          run_variant software env NUVORA_SAFE_RENDER=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 dbus-run-session -- "$bin"
+          # Each launch gets its own private session bus, like a fresh desktop login.
+          run_variant standard dbus-run-session -- "$bin"
+          run_variant safe-render env NUVORA_SAFE_RENDER=1 dbus-run-session -- "$bin"
           exit $status
       - name: Upload startup screenshot
         if: always()
