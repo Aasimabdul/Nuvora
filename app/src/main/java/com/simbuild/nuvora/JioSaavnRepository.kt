@@ -73,10 +73,14 @@ object JioSaavnRepository {
         }
     }
 
-    suspend fun searchTracks(query: String, limit: Int = 25): List<MusicTrack> =
+    /**
+     * One page of song results. The limit must be sent to the API: without it the service answers with
+     * its own small default page (10 songs), which silently capped playback at about ten tracks.
+     */
+    suspend fun searchTracks(query: String, limit: Int = 25, page: Int = 0): List<MusicTrack> =
         withContext(Dispatchers.IO) {
             val encoded = URLEncoder.encode(query.ifBlank { "music" }, "UTF-8")
-            val json = getJson("$BASE_URL/search/songs?query=$encoded&page=0")
+            val json = getJson("$BASE_URL/search/songs?query=$encoded&page=${page.coerceAtLeast(0)}&limit=$limit")
             val root = json.optJSONObject("data") ?: json
             val results = root.optJSONArray("results")
                 ?: root.optJSONArray("songs")

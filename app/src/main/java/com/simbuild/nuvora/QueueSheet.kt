@@ -174,7 +174,7 @@ internal fun QueueSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box {
-                            Cover(track.artworkUrl, Modifier.size(NuvoraTokens.CoverSize).clip(RoundedCornerShape(NuvoraTokens.RadiusM)))
+                            Cover(track, Modifier.size(NuvoraTokens.CoverSize).clip(RoundedCornerShape(NuvoraTokens.RadiusM)))
                             if (isCurrent) {
                                 Box(
                                     Modifier.size(NuvoraTokens.CoverSize)

@@ -549,6 +549,14 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
     var audiusFeedTerm by remember { mutableStateOf(DISCOVERY_TERM) }
     var canLoadMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    // Page index of the last page fetched for paged sources that use page numbers (JioSaavn).
+    var feedPage by remember { mutableIntStateOf(0) }
+    // Auto-advance plumbing: skipNext() is declared after play()/loadMore(), so they request it through state.
+    var advanceRequest by remember { mutableIntStateOf(0) }
+    var advanceFromError by remember { mutableStateOf(false) }
+    var advanceAfterLoad by remember { mutableStateOf(false) }
+    var consecutiveFailures by remember { mutableIntStateOf(0) }
+    val shufflePlayed = remember { mutableSetOf<String>() }
     var speed by remember { mutableFloatStateOf(1f) }
     var active by remember { mutableStateOf<MusicTrack?>(null) }
     var playing by remember { mutableStateOf(false) }
@@ -691,7 +699,11 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                 else if (term.isBlank() || term == DISCOVERY_TERM) AudiusRepository.trendingTracks(baseUrl = base)
                 else AudiusRepository.searchTracks(term, baseUrl = base)
                 audiusFeedTerm = term
-                canLoadMore = selectedProvider == "Audius" && tracks.size >= 25
+                feedPage = 0
+                // Audius pages are full-sized until the catalogue runs out; JioSaavn pages are filtered for
+                // playable streams, so keep paging until a page adds nothing new.
+                canLoadMore = (selectedProvider == "Audius" && tracks.size >= 25) ||
+                    (selectedProvider == "JioSaavn" && tracks.isNotEmpty())
                 queueTracks = tracks
                 tracks.forEach(::rememberTrack)
                 if (tracks.isEmpty()) error = "No playable tracks found. Try another search."
@@ -704,27 +716,37 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
     }
 
     fun loadMore() {
-        if (selectedProvider != "Audius" || loadingMore || loading || !canLoadMore || tracks.isEmpty()) return
+        val provider = selectedProvider
+        if ((provider != "Audius" && provider != "JioSaavn") || loadingMore || loading || !canLoadMore || tracks.isEmpty()) return
         loadingMore = true
         val term = audiusFeedTerm
         val before = tracks
         scope.launch {
             try {
                 val base = sourceUrl.trim().trimEnd('/')
-                val page = if (term.isBlank() || term == DISCOVERY_TERM) AudiusRepository.trendingTracks(baseUrl = base, offset = before.size)
+                val nextPage = feedPage + 1
+                val page = if (provider == "JioSaavn") JioSaavnRepository.searchTracks(term, page = nextPage)
+                else if (term.isBlank() || term == DISCOVERY_TERM) AudiusRepository.trendingTracks(baseUrl = base, offset = before.size)
                 else AudiusRepository.searchTracks(term, baseUrl = base, offset = before.size)
-                if (audiusFeedTerm != term || tracks !== before) return@launch
+                if (selectedProvider != provider || audiusFeedTerm != term || tracks !== before) return@launch
                 val known = before.map { it.id }.toSet()
                 val fresh = page.filter { it.id !in known }
                 fresh.forEach(::rememberTrack)
                 val merged = before + fresh
                 if (queueTracks == before) queueTracks = merged
                 tracks = merged
-                canLoadMore = page.size >= 25 && fresh.isNotEmpty()
+                feedPage = nextPage
+                canLoadMore = fresh.isNotEmpty() && (provider == "JioSaavn" || page.size >= 25)
             } catch (_: Exception) {
+                // Treat a failed page as the end of what can be loaded so playback cannot retry forever.
                 canLoadMore = false
             } finally {
                 loadingMore = false
+                if (advanceAfterLoad) {
+                    advanceAfterLoad = false
+                    advanceFromError = false
+                    advanceRequest++
+                }
             }
         }
     }
@@ -778,6 +800,11 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                 } catch (e: Exception) {
                     playerError = "Couldn't open this stream. YouTube may have blocked the request or the stream may have expired. Try another track or check your connection."
                     playing = false
+                    consecutiveFailures++
+                    if (PlaybackQueue.shouldAutoSkipAfterFailure(consecutiveFailures)) {
+                        advanceFromError = true
+                        advanceRequest++
+                    }
                 } finally {
                     loading = false
                 }
@@ -808,22 +835,31 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
         play(track)
     }
 
-    fun skipNext() {
+    fun skipNext(fromError: Boolean = false) {
         val current = active ?: return
-        if (repeatMode == Player.REPEAT_MODE_ONE) {
+        // Repeat-one replays the track on a natural end, but never retries a track that just failed.
+        if (repeatMode == Player.REPEAT_MODE_ONE && !fromError) {
             play(current)
             return
         }
         val queue = queueTracks.ifEmpty { listOf(current) }
-        val index = queue.indexOfFirst { it.id == current.id }
-        val next = if (shuffleEnabled && queue.size > 1) {
-            queue.filterNot { it.id == current.id }.random()
-        } else if (index in queue.indices && index < queue.lastIndex) {
-            queue[index + 1]
-        } else if (repeatMode == Player.REPEAT_MODE_ALL && queue.isNotEmpty()) {
-            queue.first()
-        } else null
-        if (next != null) play(next)
+        // The queue can be extended only while it is still the live feed of a paged source.
+        val feedIsQueue = canLoadMore && !loading && tracks.isNotEmpty() && queueTracks == tracks
+        shufflePlayed.add(current.id)
+        when (val step = PlaybackQueue.advance(queue, current.id, repeatMode == Player.REPEAT_MODE_ALL, shuffleEnabled, feedIsQueue, shufflePlayed)) {
+            is QueueAdvance.Play -> {
+                if (step.newShuffleRound) shufflePlayed.clear()
+                play(step.track)
+            }
+            QueueAdvance.NeedMore -> {
+                advanceAfterLoad = true
+                if (!loadingMore) loadMore()
+            }
+            QueueAdvance.Exhausted -> {
+                playing = false
+                Toast.makeText(context, "End of the queue - no more tracks available from this source.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun skipPrevious() {
@@ -877,11 +913,25 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
     }
 
     val onTrackEnded by rememberUpdatedState<() -> Unit>({ skipNext() })
+    val onTrackFailed by rememberUpdatedState<() -> Unit>({
+        consecutiveFailures++
+        if (PlaybackQueue.shouldAutoSkipAfterFailure(consecutiveFailures)) {
+            Toast.makeText(context, "Skipping a track that could not be played.", Toast.LENGTH_SHORT).show()
+            skipNext(fromError = true)
+        }
+    })
+    LaunchedEffect(advanceRequest) {
+        if (advanceRequest > 0) skipNext(advanceFromError)
+    }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+                if (isPlaying) consecutiveFailures = 0
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && useService) onTrackEnded()
+                // Also fires in local-player mode: the playlist handed to ExoPlayer is only a snapshot of the queue.
+                if (playbackState == Player.STATE_ENDED) onTrackEnded()
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val id = mediaItem?.mediaId ?: return
@@ -891,6 +941,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                 playerError = explainPlaybackFailure(error)
                 playing = false
                 Toast.makeText(context, playerError, Toast.LENGTH_LONG).show()
+                onTrackFailed()
             }
         }
         player.addListener(listener)
@@ -959,7 +1010,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                             ).padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Cover(track.artworkUrl, Modifier.size(56.dp))
+                                Cover(track, Modifier.size(56.dp))
                                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                     Text(track.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1135,7 +1186,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(recentlyPlayed, key = { "recent-${it.id}" }) { track ->
                                     Column(Modifier.width(112.dp).clickable { play(track) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Cover(track.artworkUrl, Modifier.size(112.dp))
+                                        Cover(track, Modifier.size(112.dp))
                                         Text(track.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -1151,7 +1202,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(mostPlayed, key = { "most-${it.id}" }) { track ->
                                     Column(Modifier.width(112.dp).clickable { queueTracks = mostPlayed; play(track) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Cover(track.artworkUrl, Modifier.size(112.dp))
+                                        Cover(track, Modifier.size(112.dp))
                                         Text(track.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -1166,7 +1217,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                                 items(youtubeResults.take(8), key = { "discover-youtube-${it.videoId}" }) { result ->
                                     val track = result.toMusicTrack()
                                     Column(Modifier.width(124.dp).clickable { queueTracks = youtubeResults.map { it.toMusicTrack() }; playYouTubeResult(result) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Cover(result.artworkUrl, Modifier.size(124.dp))
+                                        Cover(result.artworkUrl, Modifier.size(124.dp), youtubeThumbnailFallback("youtube-${result.videoId}"))
                                         Text(result.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(result.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -1176,7 +1227,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(tracks.take(8), key = { "discover-${it.id}" }) { track ->
                                     Column(Modifier.width(124.dp).clickable { queueTracks = tracks; play(track) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Cover(track.artworkUrl, Modifier.size(124.dp))
+                                        Cover(track, Modifier.size(124.dp))
                                         Text(track.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -1198,7 +1249,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                                 { toggleFavorite(track) }, track.id in favorites, { downloadTrack(context, track) },
                                 { toggleTrackSelection(track) }, track.id in selectedTrackIds)
                         }
-                        if (selectedProvider == "Audius" && canLoadMore && tracks.isNotEmpty()) item(key = "load-more-home") {
+                        if ((selectedProvider == "Audius" || selectedProvider == "JioSaavn") && canLoadMore && tracks.isNotEmpty()) item(key = "load-more-home") {
                             LaunchedEffect(tracks.size) { loadMore() }
                             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -1245,7 +1296,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                                 { toggleFavorite(track) }, track.id in favorites, { downloadTrack(context, track) },
                                 { toggleTrackSelection(track) }, track.id in selectedTrackIds)
                         }
-                        if (selectedProvider == "Audius" && canLoadMore && tracks.isNotEmpty()) item(key = "load-more-search") {
+                        if ((selectedProvider == "Audius" || selectedProvider == "JioSaavn") && canLoadMore && tracks.isNotEmpty()) item(key = "load-more-search") {
                             LaunchedEffect(tracks.size) { loadMore() }
                             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -1770,7 +1821,7 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                         modifier = Modifier.fillMaxWidth().aspectRatio(1.02f).heightIn(max = 310.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Cover(track.artworkUrl, Modifier.fillMaxSize())
+                            Cover(track, Modifier.fillMaxSize())
                             Box(
                                 Modifier.fillMaxSize().background(
                                     Brush.verticalGradient(listOf(Color.Transparent, Color(0x66070B16)))
@@ -2218,11 +2269,30 @@ internal fun normalizeArtworkUrl(raw: String?): String? {
         ?.toString()
 }
 
+/**
+ * Stable thumbnail for a YouTube video id. Used only as a second attempt when the artwork URL returned by the
+ * catalogue fails to load; mqdefault is 16:9 without letterbox bars, so it crops cleanly into a square.
+ */
+internal fun youtubeThumbnailFallback(trackId: String): String? {
+    val videoId = trackId.removePrefix("youtube-").takeIf { trackId.startsWith("youtube-") } ?: return null
+    return if (videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) "https://i.ytimg.com/vi/$videoId/mqdefault.jpg" else null
+}
+
 @Composable
-internal fun Cover(url: String?, modifier: Modifier = Modifier) {
+internal fun Cover(track: MusicTrack, modifier: Modifier = Modifier) {
+    Cover(track.artworkUrl, modifier, youtubeThumbnailFallback(track.id))
+}
+
+@Composable
+internal fun Cover(url: String?, modifier: Modifier = Modifier, fallbackUrl: String? = null) {
     val context = LocalContext.current
-    val imageUrl = remember(url) { normalizeArtworkUrl(url) }
-    var imageFailed by remember(imageUrl) { mutableStateOf(imageUrl == null) }
+    // Candidates are tried in order; a failed load moves on to the next one, and only when all have failed
+    // does the placeholder stay. The placeholder is always drawn underneath, so the box never changes size.
+    val candidates = remember(url, fallbackUrl) {
+        listOfNotNull(normalizeArtworkUrl(url), normalizeArtworkUrl(fallbackUrl)).distinct()
+    }
+    var attempt by remember(candidates) { mutableIntStateOf(0) }
+    val imageUrl = candidates.getOrNull(attempt)
     val shape = RoundedCornerShape(18.dp)
 
     Box(
@@ -2240,15 +2310,14 @@ internal fun Cover(url: String?, modifier: Modifier = Modifier) {
             )
         }
 
-        if (imageUrl != null && !imageFailed) {
+        if (imageUrl != null) {
             AsyncImage(
                 model = remember(imageUrl) {
                     ImageRequest.Builder(context).data(imageUrl).crossfade(180).build()
                 },
                 contentDescription = "Track artwork",
                 contentScale = ContentScale.Crop,
-                onSuccess = { imageFailed = false },
-                onError = { imageFailed = true },
+                onError = { attempt += 1 },
                 modifier = Modifier.fillMaxSize().clip(shape)
             )
         }
@@ -2273,7 +2342,7 @@ private fun TrackRow(
             .clickable(onClick = onPlay).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Cover(track.artworkUrl, Modifier.size(58.dp))
+        Cover(track, Modifier.size(58.dp))
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2302,7 +2371,7 @@ private fun TrackRow(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Cover(track.artworkUrl, Modifier.size(56.dp))
+                                Cover(track, Modifier.size(56.dp))
                                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                     Text("TRACK ACTIONS", color = MaterialTheme.colorScheme.secondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                                     Text(track.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
