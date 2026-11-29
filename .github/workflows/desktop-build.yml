@@ -101,7 +101,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          sudo apt-get install -y xvfb imagemagick x11-utils openbox
+          sudo apt-get install -y xvfb imagemagick x11-utils openbox dbus-x11 procps
           bin="$PWD/src-tauri/target/release/nuvora-desktop"
           test -x "$bin"
           export DISPLAY=:99
@@ -111,22 +111,28 @@ jobs:
           openbox >/dev/null 2>&1 &
           sleep 2
           status=0
-          for variant in default safe; do
-            if [ "$variant" = safe ]; then export NUVORA_SAFE_RENDER=1; else unset NUVORA_SAFE_RENDER; fi
-            "$bin" > "smoke-$variant.log" 2>&1 &
+          run_variant() {
+            variant="$1"; shift
+            echo "::group::variant $variant"
+            "$@" > "smoke-$variant.log" 2>&1 &
             app=$!
-            sleep 15
-            if ! kill -0 "$app" 2>/dev/null; then echo "::warning::[$variant] app exited during startup"; status=1; cat "smoke-$variant.log"; continue; fi
-            xwininfo -root -tree | head -20
+            sleep 20
+            if ! kill -0 "$app" 2>/dev/null; then echo "::warning::[$variant] app exited during startup"; status=1; cat "smoke-$variant.log"; echo "::endgroup::"; return; fi
+            ps -eo pid,ppid,stat,pcpu,etime,args --forest | grep -E "nuvora|WebKit|dbus" | grep -v grep | cut -c1-160
+            xwininfo -root -tree | grep -i "nuvora\|Nuvora" || true
             import -window root "smoke-$variant.png"
             colors="$(convert "smoke-$variant.png" -format '%k' info:)"
             echo "[$variant] distinct colours on screen: $colors"
             # A window that never paints is uniformly black; the real UI has many distinct colours.
             if [ "$colors" -le 200 ]; then echo "::warning::[$variant] screen looks blank"; status=1; fi
-            kill "$app" || true
-            wait "$app" || true
+            pkill -f release/nuvora-desktop || true
+            sleep 1
             cat "smoke-$variant.log"
-          done
+            echo "::endgroup::"
+          }
+          run_variant default "$bin"
+          run_variant dbus dbus-run-session -- "$bin"
+          run_variant software env NUVORA_SAFE_RENDER=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 dbus-run-session -- "$bin"
           exit $status
       - name: Upload startup screenshot
         if: always()
