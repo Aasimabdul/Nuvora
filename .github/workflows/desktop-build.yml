@@ -101,11 +101,14 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          sudo apt-get install -y xvfb imagemagick x11-utils
+          sudo apt-get install -y xvfb imagemagick x11-utils openbox
           bin="$PWD/src-tauri/target/release/nuvora-desktop"
           test -x "$bin"
           export DISPLAY=:99
           Xvfb :99 -screen 0 1280x860x24 >/dev/null 2>&1 &
+          sleep 2
+          # Without a window manager GTK leaves the window at 10x10, which would look like a blank screen.
+          openbox >/dev/null 2>&1 &
           sleep 2
           status=0
           for variant in default safe; do
@@ -120,7 +123,8 @@ jobs:
             echo "[$variant] distinct colours on screen: $colors"
             # A window that never paints is uniformly black; the real UI has many distinct colours.
             if [ "$colors" -le 200 ]; then echo "::warning::[$variant] screen looks blank"; status=1; fi
-            kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+            kill "$app" || true
+            wait "$app" || true
             cat "smoke-$variant.log"
           done
           exit $status
