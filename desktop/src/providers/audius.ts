@@ -53,8 +53,19 @@ export function audiusStreamUrl(trackId: string): string {
   return url.toString();
 }
 
+export function artworkUrls(track: AudiusTrack): string[] {
+  const candidates = [
+    track.artwork?.["480x480"],
+    track.artwork?.["150x150"],
+    track.artwork?.["1000x1000"],
+  ];
+  return [...new Set(candidates.filter((url): url is string =>
+    typeof url === "string" && /^https:\/\//i.test(url)
+  ))];
+}
+
 export function artworkUrl(track: AudiusTrack): string | undefined {
-  return track.artwork?.["480x480"] ?? track.artwork?.["150x150"] ?? track.artwork?.["1000x1000"] ?? undefined;
+  return artworkUrls(track)[0];
 }
 
 export function formatDuration(seconds?: number): string {

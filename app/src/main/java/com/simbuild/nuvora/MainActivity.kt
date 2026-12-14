@@ -888,9 +888,20 @@ private fun NuvoraApp(localPlayer: ExoPlayer, servicePlayer: Player?, themeIndex
                 queueTracks.firstOrNull { it.id == id }?.let { if (active?.id != it.id) active = it }
             }
             override fun onPlayerError(error: PlaybackException) {
-                playerError = explainPlaybackFailure(error)
+                val message = explainPlaybackFailure(error)
                 playing = false
-                Toast.makeText(context, playerError, Toast.LENGTH_LONG).show()
+                val queue = queueTracks.ifEmpty { listOfNotNull(active) }
+                val index = queue.indexOfFirst { it.id == active?.id }
+                val hasNext = (shuffleEnabled && queue.size > 1) ||
+                    (index >= 0 && index < queue.lastIndex) ||
+                    (repeatMode == Player.REPEAT_MODE_ALL && queue.isNotEmpty())
+                if (hasNext) {
+                    Toast.makeText(context, "Track failed to load. Skipping to the next track.", Toast.LENGTH_SHORT).show()
+                    skipNext()
+                } else {
+                    playerError = message
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
             }
         }
         player.addListener(listener)

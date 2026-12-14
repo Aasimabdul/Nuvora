@@ -4,7 +4,7 @@ import {
   ListPlus, LoaderCircle, Music2, Pause, Play, Radio, Search, Settings2,
   SkipBack, SkipForward, Volume2, VolumeX, X, ExternalLink
 } from "lucide-react";
-import { audiusStreamUrl, artworkUrl, formatDuration, getTrendingAudius, searchAudius, type AudiusTrack } from "./providers/audius";
+import { audiusStreamUrl, artworkUrls, formatDuration, getTrendingAudius, searchAudius, type AudiusTrack } from "./providers/audius";
 
 type Section = "Home" | "Search" | "Discover" | "Library" | "Settings";
 const NAV: { label: Section; icon: typeof Home }[] = [
@@ -19,6 +19,7 @@ const safeRead = <T,>(key: string, fallback: T): T => {
 
 export default function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const retryRef = useRef<{ trackId: string; attempts: number }>({ trackId: "", attempts: 0 });
   const searchTimer = useRef<number | undefined>(undefined);
   const requestRef = useRef<AbortController | null>(null);
   const [section, setSection] = useState<Section>("Home");
@@ -98,6 +99,7 @@ export default function App() {
     const audio = audioRef.current;
     if (!audio) return;
     setPlayError("");
+    retryRef.current = { trackId: track.id, attempts: 0 };
     setBuffering(true);
     setCurrent(track);
     setPosition(0);
@@ -175,15 +177,17 @@ export default function App() {
         <div className="player-center"><div className="player-controls"><button className="icon-button" aria-label="Previous track" onClick={() => { const i = current ? recent.findIndex(t => t.id === current.id) : -1; const prev = recent[i + 1]; if (prev) void playTrack(prev); else setPlayError("No previous track in listening history."); }}><SkipBack size={17} /></button><button className="play-button" aria-label={playing ? "Pause" : "Play"} onClick={() => void togglePlayback()}>{buffering ? <LoaderCircle size={19} className="spin" /> : playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}</button><button className="icon-button" aria-label="Play next queued track" onClick={() => void playNext()}><SkipForward size={17} /></button></div><div className="timeline"><span>{formatDuration(position)}</span><input aria-label="Seek track" type="range" min="0" max={Math.max(duration, 1)} step="1" value={Math.min(position, Math.max(duration, 1))} onChange={(e) => { const audio = audioRef.current; if (audio && Number.isFinite(audio.duration) && audio.duration > 0) audio.currentTime = Number(e.target.value); }} disabled={!duration} /><span>{formatDuration(duration)}</span></div>{playError && <div className="player-error" role="status">{playError}</div>}</div>
         <div className="player-right"><button className="icon-button queue-trigger" aria-label="Open queue" onClick={() => setQueueOpen(v => !v)}><ListMusic size={19} /><span>{queue.length}</span></button><button className="icon-button" aria-label={muted ? "Unmute" : "Mute"} onClick={() => setMuted(v => !v)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><input aria-label="Volume" className="volume-range" type="range" min="0" max="1" step="0.01" value={volume} onChange={(e) => setVolume(Number(e.target.value))} /></div></footer>
       {queueOpen && <div className="queue-backdrop" onClick={() => setQueueOpen(false)}><section className="queue-panel" onClick={(e) => e.stopPropagation()} aria-label="Playback queue"><div className="queue-header"><div><span className="eyebrow">UP NEXT</span><h2>Queue <span>{queue.length}</span></h2></div><button className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}><X size={19} /></button></div>{current && <div className="queue-current"><Artwork track={current} /><div><small>NOW PLAYING</small><strong>{current.title}</strong><span>{current.user?.name ?? "Audius"}</span></div></div>}{queue.length ? queue.map((track, index) => <div className="queue-row" key={track.id}><span className="queue-number">{String(index + 1).padStart(2, "0")}</span><Artwork track={track} /><div className="queue-track"><strong>{track.title}</strong><span>{track.user?.name ?? "Audius"}</span></div><button className="icon-button" aria-label={`Play ${track.title}`} onClick={() => { setQueue(old => old.filter(t => t.id !== track.id)); void playTrack(track); }}><Play size={15} /></button><button className="icon-button" aria-label={`Remove ${track.title} from queue`} onClick={() => setQueue(old => old.filter(t => t.id !== track.id))}><X size={15} /></button></div>) : <div className="queue-empty"><ListMusic size={27} /><p>Your queue is empty.</p><span>Add tracks with the + button.</span></div>}<button className="outline-button queue-clear" disabled={!queue.length} onClick={() => setQueue([])}>Clear queue</button></section></div>}
-      <audio ref={audioRef} preload="none" onLoadStart={() => setBuffering(true)} onCanPlay={() => setBuffering(false)} onPlaying={() => { setPlaying(true); setBuffering(false); }} onPause={() => setPlaying(false)} onTimeUpdate={(e) => { setPosition(e.currentTarget.currentTime); if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }} onDurationChange={(e) => { if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }} onWaiting={() => setBuffering(true)} onStalled={() => { setBuffering(true); setPlayError("The stream stalled. Check your connection or try another track."); }} onError={() => { setPlaying(false); setBuffering(false); setPlayError("This stream could not be loaded. It may be unavailable or unsupported."); }} onEnded={() => { setPlaying(false); void playNext(); }} />
+      <audio ref={audioRef} preload="none" onLoadStart={() => setBuffering(true)} onCanPlay={() => setBuffering(false)} onPlaying={() => { setPlaying(true); setBuffering(false); }} onPause={() => setPlaying(false)} onTimeUpdate={(e) => { setPosition(e.currentTarget.currentTime); if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }} onDurationChange={(e) => { if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }} onWaiting={() => setBuffering(true)} onStalled={() => { setBuffering(true); setPlayError("The stream stalled. Check your connection or try another track."); }} onError={() => { const audio = audioRef.current; if (audio && current && retryRef.current.trackId === current.id && retryRef.current.attempts < 1) { retryRef.current.attempts += 1; setPlayError("Stream interrupted. Retrying once…"); setBuffering(true); audio.load(); void audio.play().catch((e: unknown) => { setPlaying(false); setBuffering(false); setPlayError(e instanceof Error ? e.message : "The stream could not be recovered."); }); return; } setPlaying(false); setBuffering(false); setPlayError("This stream could not be loaded after one retry. It may be unavailable or unsupported."); }} onEnded={() => { setPlaying(false); void playNext(); }} />
     </div>
   );
 }
 
 function Artwork({ track, large = false }: { track: AudiusTrack; large?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const src = artworkUrl(track);
-  return <div className={large ? "track-art track-art-large" : "track-art"}>{src && !failed ? <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} /> : <div className="cover-placeholder"><Music2 size={large ? 22 : 17} /></div>}</div>;
+  const [failedIndex, setFailedIndex] = useState(0);
+  const sources = artworkUrls(track);
+  useEffect(() => { setFailedIndex(0); }, [track.id]);
+  const src = sources[failedIndex];
+  return <div className={large ? "track-art track-art-large" : "track-art"}>{src ? <img src={src} alt="" loading="lazy" onError={() => setFailedIndex((index) => index + 1)} /> : <div className="cover-placeholder"><Music2 size={large ? 22 : 17} /></div>}</div>;
 }
 
 function TrackGrid({ tracks, current, playing, favorites, onPlay, onFavorite, onQueue }: {

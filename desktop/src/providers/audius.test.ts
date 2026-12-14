@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { audiusStreamUrl, formatDuration } from "./audius";
+import { audiusStreamUrl, artworkUrls, formatDuration } from "./audius";
 
 describe("Audius provider helpers", () => {
   it("builds a stream URL with the app name", () => {
@@ -15,5 +15,35 @@ describe("Audius provider helpers", () => {
   it("formats duration safely", () => {
     expect(formatDuration(125)).toBe("2:05");
     expect(formatDuration(undefined)).toBe("--:--");
+  });
+});
+
+describe("Audius artwork fallbacks", () => {
+  it("returns distinct HTTPS artwork URLs in preferred resolution order", () => {
+    expect(artworkUrls({
+      id: "track_123",
+      title: "Test",
+      artwork: {
+        "480x480": "https://cdn.example/480.jpg",
+        "150x150": "https://cdn.example/150.jpg",
+        "1000x1000": "https://cdn.example/1000.jpg",
+      },
+    })).toEqual([
+      "https://cdn.example/480.jpg",
+      "https://cdn.example/150.jpg",
+      "https://cdn.example/1000.jpg",
+    ]);
+  });
+
+  it("ignores invalid and duplicate artwork URLs", () => {
+    expect(artworkUrls({
+      id: "track_123",
+      title: "Test",
+      artwork: {
+        "480x480": "http://insecure.example/cover.jpg",
+        "150x150": "https://cdn.example/cover.jpg",
+        "1000x1000": "https://cdn.example/cover.jpg",
+      },
+    })).toEqual(["https://cdn.example/cover.jpg"]);
   });
 });

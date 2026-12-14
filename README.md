@@ -8,7 +8,7 @@
 ![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84) ![Windows](https://img.shields.io/badge/Windows-desktop-blue) ![Linux](https://img.shields.io/badge/Linux-AppImage%20%7C%20DEB-orange)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-[**Download Android APK**](https://github.com/Aasimabdul/Nuvora/releases/download/v1.0.0/Nuvora_Music.apk) · [Windows / Linux desktop releases](https://github.com/Aasimabdul/Nuvora/releases) · [Official website](https://aasimabdul.github.io/Nuvora/) · [All releases](https://github.com/Aasimabdul/Nuvora/releases) · [Report a bug](https://github.com/Aasimabdul/Nuvora/issues)
+[**Download Android APK**](https://github.com/Aasimabdul/Nuvora/releases/latest) · [Windows / Linux desktop releases](https://github.com/Aasimabdul/Nuvora/releases) · [Official website](https://aasimabdul.github.io/Nuvora/) · [All releases](https://github.com/Aasimabdul/Nuvora/releases) · [Report a bug](https://github.com/Aasimabdul/Nuvora/issues)
 
 </div>
 
