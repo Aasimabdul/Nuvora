@@ -4,7 +4,7 @@ import {
   ListPlus, LoaderCircle, Music2, Pause, Play, Radio, Search, Settings2,
   SkipBack, SkipForward, Volume2, VolumeX, X, ExternalLink
 } from "lucide-react";
-import { audiusStreamUrl, artworkUrl, formatDuration, getTrendingAudius, searchAudius, type AudiusTrack } from "./providers/audius";
+import { audiusStreamUrl, artworkUrls, formatDuration, getTrendingAudius, searchAudius, type AudiusTrack } from "./providers/audius";
 
 type Section = "Home" | "Search" | "Discover" | "Library" | "Settings";
 const NAV: { label: Section; icon: typeof Home }[] = [
@@ -181,9 +181,11 @@ export default function App() {
 }
 
 function Artwork({ track, large = false }: { track: AudiusTrack; large?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const src = artworkUrl(track);
-  return <div className={large ? "track-art track-art-large" : "track-art"}>{src && !failed ? <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} /> : <div className="cover-placeholder"><Music2 size={large ? 22 : 17} /></div>}</div>;
+  const [failedIndex, setFailedIndex] = useState(0);
+  const sources = artworkUrls(track);
+  useEffect(() => { setFailedIndex(0); }, [track.id]);
+  const src = sources[failedIndex];
+  return <div className={large ? "track-art track-art-large" : "track-art"}>{src ? <img src={src} alt="" loading="lazy" onError={() => setFailedIndex((index) => index + 1)} /> : <div className="cover-placeholder"><Music2 size={large ? 22 : 17} /></div>}</div>;
 }
 
 function TrackGrid({ tracks, current, playing, favorites, onPlay, onFavorite, onQueue }: {
