@@ -10,6 +10,11 @@ All notable changes to Nuvora are documented here. Versions before 1.0.0 were te
 
 ## Unreleased
 
+- **Playback recovery:** skip a failed Android queue item when a next track is available; retry a failed desktop stream once before reporting an error.
+- **Desktop artwork reliability:** try alternate HTTPS artwork sizes before showing the fallback cover; add regression tests for URL selection.
+- **Linux diagnostics:** add a terminal/log collection checklist for investigating blank windows and WebKitGTK/compositor failures. This is diagnostic guidance, not a confirmed root-cause fix.
+- **Release validation:** Windows and Linux desktop packages and the Android APK must pass CI before publishing v1.1.1. Long-session playback and real-device performance measurements remain manual validation items.
+
 - **UI responsiveness:** reduce playback progress polling frequency while paused and during playback to avoid unnecessary frequent UI state updates.
 - **Tab navigation:** directional slide-and-fade transitions between existing screens, with a subtle selected navigation icon scale animation.
 - **Validation note:** Android CI build is in progress; device-level frame timing and playback regression checks are still required before claiming measured performance gains.
